@@ -3,13 +3,13 @@
 // blur read through a bicubic B-spline, vibrancy, adaptive tint, a hairline lit
 // from above, grain, soft contact shadows; the page dims under an open sheet.
 #include full.wgsl
-const N = 10;
+const N = 12;
 struct U {
   resTime: vec4f,      // xy res, z time, w background dim (slot N-1)
   press: vec4f,        // xy px (y up), amount, slot
   light: vec4f,        // xy highlight direction, z how far the page has scrolled over the sky (0..1)
-  rect: array<vec4f, 10>,    // centre xy, half size xy — pixels, y up
-  rectP: array<vec4f, 10>,   // radius px, materialise 0..1, thickness 0..1, seed
+  rect: array<vec4f, 12>,    // centre xy, half size xy — pixels, y up
+  rectP: array<vec4f, 12>,   // radius px, materialise 0..1, thickness 0..1, seed
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tSky: texture_2d<f32>;

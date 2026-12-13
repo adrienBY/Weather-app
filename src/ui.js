@@ -45,6 +45,23 @@ function enableTilt() {
    Formatting
    ============================================================================= */
 let units = store.get('ciel:units') || CONFIG.units;
+CONFIG.windUnit = store.get('ciel:wind') || CONFIG.windUnit;
+Object.assign(STR, {
+  en: { places: 'Places', edit: 'Edit', done: 'Done', searchP: 'Search for a city', fav: 'Add to favorites', unfav: 'Remove from favorites',
+    added: '%s added to your places', removed: '%s removed', windU: 'Wind', noPlaces: 'No places yet', noPlacesTxt: 'Search for a city and tap the star to keep it here.',
+    relocate: 'Update my location', viewing: 'Viewing',
+    olUntil: ['Rain until %s.', 'Snow until %s.', 'Storms until %s.'], olAllDay: ['Rain through the next 24 hours.', 'Snow through the next 24 hours.', 'Stormy through the next 24 hours.'],
+    olSoon: ['Rain starting in about %s min.', 'Snow starting in about %s min.', 'Storms arriving in about %s min.'],
+    olFrom: ['Rain from %s.', 'Snow from %s.', 'Storms from %s.'], olDry: 'Dry for the next 24 hours.',
+    olHigh: 'Rising to %s by %s.', olLow: 'Down to %s by %s.', olGust: 'Gusts up to %s.' },
+  fr: { places: 'Lieux', edit: 'Modifier', done: 'OK', searchP: 'Chercher une ville', fav: 'Ajouter aux favoris', unfav: 'Retirer des favoris',
+    added: '%s ajouté à vos lieux', removed: '%s retiré', windU: 'Vent', noPlaces: 'Aucun lieu', noPlacesTxt: 'Cherchez une ville et touchez l’étoile pour la garder ici.',
+    relocate: 'Actualiser ma position', viewing: 'Aperçu',
+    olUntil: ['Pluie jusqu’à %s.', 'Neige jusqu’à %s.', 'Orages jusqu’à %s.'], olAllDay: ['Pluie sur les prochaines 24 h.', 'Neige sur les prochaines 24 h.', 'Orageux sur les prochaines 24 h.'],
+    olSoon: ['Pluie dans environ %s min.', 'Neige dans environ %s min.', 'Orages dans environ %s min.'],
+    olFrom: ['Pluie à partir de %s.', 'Neige à partir de %s.', 'Orages à partir de %s.'], olDry: 'Temps sec pour les prochaines 24 h.',
+    olHigh: 'Jusqu’à %s vers %s.', olLow: 'Descente à %s vers %s.', olGust: 'Rafales jusqu’à %s.' },
+}[LANG]);
 const fT = c => Math.round(units === 'F' ? c * 1.8 + 32 : c);
 const fW = k => CONFIG.windUnit === 'mph' ? [Math.round(k * 0.621371), 'mph'] : CONFIG.windUnit === 'ms' ? [Math.round(k / 3.6), 'm/s'] : [Math.round(k), 'km/h'];
 const hourStart = t => Math.floor((t + TZOFF) / 3600) * 3600 - TZOFF;
@@ -119,6 +136,8 @@ vp.addEventListener('pointerdown', e => {
   if (SC.mode === 2 || SC.mode === 3) { caught = Math.abs(SC.v) > 60; SC.mode = 0; SC.v = 0; }   // catch it mid-flight
   if (caught) suppressClick = true;                    // like iOS: the tap that stops a fling doesn't also open a card
   SC.hn = 0; histPush(e.timeStamp, e.clientY);
+  SC.noPage = !!e.target.closest('#hscroll');
+  if (PG.mode === 5 || PG.mode === 4) { PG.v = 0; }       // a page settling back can be caught
   const wEl = caught ? null : e.target.closest('.w');
   pressW = wEl ? WG.find(w => w.el === wEl) || null : null;
   if (pressW && !e.target.closest('#hscroll')) { pressW.pressT = 1; pressX = e.clientX; pressY = e.clientY; } else pressW = null;
@@ -136,15 +155,23 @@ vp.addEventListener('pointermove', e => {
     } else if (Math.abs(dx) > 8) { SC.axis = 2; releasePress(); }
   }
   if (SC.axis === 1) { SC.y = scrollFromRaw(SC.start - dy); histPush(e.timeStamp, e.clientY); SC.lastMove = performance.now(); }
+  // sideways: page to the next / previous place (the 48 h strip and its scrubber keep their own swipe)
+  if (SC.axis === 2 && PG.mode !== 1 && (PG.mode === 0 || PG.mode >= 4) && !EX.active && !SC.noPage) {
+    PG.mode = 1; PG.sx = e.clientX - PG.x; PG.hn = 0; suppressClick = true;
+    try { vp.setPointerCapture(e.pointerId); } catch (err) { }
+  }
+  if (PG.mode === 1) pageDrag(e.clientX, e.timeStamp);
   if (tch.on) skyMove(e.clientX, e.clientY, e.timeStamp);
   if (pressW) { pressX = e.clientX; pressY = e.clientY; }
 });
 function endPointer(e) {
   if (e.pointerId !== SC.id) return;
   SC.id = -1; tch.on = false; releasePress();
+  if (PG.mode === 1) pageRelease(e.timeStamp);
   if (SC.axis === 1) {
     suppressClick = true;
     SC.v = -releaseVelocity(e.timeStamp);
+    if (SC.y < -PTR_PX && !PTR.on && DATA) { PTR.on = true; refresh(); }   // pulled down far enough: refresh
     if (SC.y < 0 || SC.y > SC.max) { SC.mode = 3; SC.bound = SC.y < 0 ? 0 : SC.max; }
     else SC.mode = 2;
   }
@@ -152,7 +179,19 @@ function endPointer(e) {
 vp.addEventListener('pointerup', endPointer);
 vp.addEventListener('pointercancel', endPointer);
 vp.addEventListener('click', e => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); suppressClick = false; } }, true);
-vp.addEventListener('wheel', e => { markInteraction(); SC.mode = 0; SC.v = 0; SC.y = clamp(SC.y + e.deltaY, 0, SC.max); }, { passive: true });
+let wheelX = 0, wheelLock = 0;
+vp.addEventListener('wheel', e => {
+  markInteraction();
+  if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {        // a sideways trackpad swipe pages, once per gesture
+    if (e.target.closest('#hscroll') || EX.active) return;
+    const now = performance.now();
+    if (now < wheelLock) { wheelLock = now + 220; return; }
+    wheelX += e.deltaX;
+    if (Math.abs(wheelX) > 70) { const dir = wheelX > 0 ? 1 : -1; wheelX = 0; wheelLock = now + 400; goTo(neighbour(dir), dir); }
+    return;
+  }
+  wheelX = 0; SC.mode = 0; SC.v = 0; SC.y = clamp(SC.y + e.deltaY, 0, SC.max);
+}, { passive: true });
 function scrollUpdate(dt) {
   if (SC.mode === 2) {
     SC.v *= Math.pow(0.998, dt * 1000);
@@ -166,12 +205,87 @@ function scrollUpdate(dt) {
 }
 
 /* =============================================================================
+   Paging between places. The page follows the finger sideways (rubber-banded
+   where there is no neighbour); released past a third of the way — or flicked —
+   it slides off and fades, the place is swapped while nothing shows, and the
+   new one slides in from the other side once its forecast is there. The sky
+   doesn't cut: the weather eases over on its springs and the observer travels
+   across the globe (GEO in app.js), so the sun and stars sweep to the new place.
+   Places picked from the list arrive with a plain fade-through (dir 0).
+   ============================================================================= */
+const PG = { x: 0, v: 0, o: 1, mode: 0, dir: 0, sx: 0, target: null, wait: 0, failed: false,
+  ht: new Float64Array(6), hx: new Float64Array(6), hn: 0, lk: '' };
+// mode: 0 idle · 1 dragging · 2 leaving · 3 swapped, waiting for data · 4 arriving · 5 settling back
+const PTR_PX = 62, PTR = { on: false, lk: '' };
+function neighbour(dir) { const a = pagesList(), i = a.findIndex(p => CUR && p.id === CUR.id); return i < 0 ? null : a[i + dir] || null; }
+function pageDrag(x, ts) {
+  markInteraction();
+  let raw = x - PG.sx;
+  if (!neighbour(raw < 0 ? 1 : -1)) raw = (raw < 0 ? -1 : 1) * rubber(Math.abs(raw), cssW) * 0.6;
+  PG.x = raw;
+  if (PG.hn === 6) { PG.ht.copyWithin(0, 1); PG.hx.copyWithin(0, 1); PG.hn = 5; }
+  PG.ht[PG.hn] = ts; PG.hx[PG.hn] = raw; PG.hn++;
+}
+function pageRelease(ts) {
+  let vx = 0;
+  if (PG.hn > 1 && ts - PG.ht[PG.hn - 1] < 90) { let i = PG.hn - 1; while (i > 0 && PG.ht[PG.hn - 1] - PG.ht[i - 1] < 90) i--; const dt = (PG.ht[PG.hn - 1] - PG.ht[i]) / 1000; if (dt > 0.004) vx = (PG.hx[PG.hn - 1] - PG.hx[i]) / dt; }
+  const proj = PG.x + vx * 0.16, dir = proj < 0 ? 1 : -1, nb = neighbour(dir);
+  PG.v = vx;
+  if (nb && Math.abs(proj) > cssW * 0.28 && Math.sign(PG.x || proj) === Math.sign(proj)) { PG.target = nb; PG.dir = dir; PG.mode = 2; }
+  else PG.mode = 5;
+}
+// a programmatic switch (dots, the list, a search result)
+function goTo(p, dir) {
+  if (!p) return;
+  if (CUR && p.id === CUR.id && (PG.mode === 0 || PG.mode >= 4)) { if (PG.mode === 5) PG.mode = 5; return; }
+  PG.target = p; PG.dir = calm ? 0 : (dir || 0); PG.mode = 2; PG.v = PG.dir ? -PG.dir * 900 : 0; markInteraction();
+}
+function pgUpdate(dt) {
+  const W = cssW, X = W * 0.42;
+  if (PG.mode === 2) {
+    if (PG.dir) { PG.v = springTo(PG.x, PG.v, -PG.dir * W * 0.5, 0.3, 1, dt, SCR, 0); PG.x = SCR[0]; PG.o = 1 - sstep(0, X, Math.abs(PG.x)); }
+    else PG.o = Math.max(0, PG.o - dt / 0.14);
+    if (PG.o < 0.02 || Math.abs(PG.x) >= X) {
+      PG.o = 0; PG.failed = false; PG.wait = 0;
+      showPlace(PG.target); PG.target = null;
+      if (navigator.vibrate && PG.dir) navigator.vibrate(6);
+      if (PG.dir) { PG.x = PG.dir * W * 0.3; PG.v = Math.min(-300, -Math.abs(PG.v) * 0.45) * PG.dir; } else PG.x = 0;
+      PG.mode = 3;
+    }
+  }
+  if (PG.mode === 3) {
+    PG.wait += dt;
+    if ((DATA && LOC && CUR && LOC.id === CUR.id && !document.body.classList.contains('nodata')) || PG.failed || PG.wait > 8) PG.mode = 4;
+  }
+  if (PG.mode === 4) {
+    if (PG.dir) { PG.v = springTo(PG.x, PG.v, 0, 0.42, 0.92, dt, SCR, 0); PG.x = SCR[0]; PG.o = 1 - sstep(0, X, Math.abs(PG.x)); }
+    else { PG.x = 0; PG.o = Math.min(1, PG.o + dt / 0.3); }
+    if (Math.abs(PG.x) < 0.3 && Math.abs(PG.v) < 8 && (PG.dir || PG.o >= 1)) { PG.x = 0; PG.v = 0; PG.o = 1; PG.mode = 0; }
+  }
+  if (PG.mode === 5) {
+    PG.v = springTo(PG.x, PG.v, 0, 0.36, 0.95, dt, SCR, 0); PG.x = SCR[0]; PG.o = 1 - 0.35 * sstep(0, W, Math.abs(PG.x));
+    if (Math.abs(PG.x) < 0.3 && Math.abs(PG.v) < 8) { PG.x = 0; PG.v = 0; PG.o = 1; PG.mode = 0; }
+  }
+  if (PG.mode === 1) PG.o = 1 - 0.35 * sstep(0, W, Math.abs(PG.x));
+  // pull-to-refresh / waiting indicator
+  const pull = SC.y < 0 ? clamp(-SC.y / PTR_PX, 0, 1) : 0, spin = PTR.on || (PG.mode === 3 && PG.wait > 0.2);
+  const po = spin ? 1 : sstep(0.2, 1, pull), lk = po.toFixed(2) + (spin ? 's' : (pull * 300).toFixed(0));
+  if (lk !== PTR.lk) {
+    const el = $('ptr'); PTR.lk = lk;
+    el.style.opacity = po.toFixed(2);
+    el.style.transform = 'translateY(' + (spin ? 0 : (pull - 1) * 12).toFixed(1) + 'px) scale(' + (spin ? 1 : 0.6 + 0.4 * pull).toFixed(3) + ')' + (spin ? '' : ' rotate(' + (pull * 300).toFixed(0) + 'deg)');
+    el.classList.toggle('spin', spin);
+  }
+}
+
+/* =============================================================================
    Widgets — each .w element is a material slot in final.frag. Layout is measured
    when it changes (never per frame); per frame we only offset by the scroll.
    ============================================================================= */
 const WG = [];
 let LIGHT_X = -0.45, LIGHT_Y = 0.89, UI_DIM = 0, PUSH = 1, PAGE_OP = 1;
-const SHEET_SLOT = 9;
+const SHEET_SLOT = 11, DOCK_SLOT = 9;
+const dock = $('dock'), DK = { x: 0, y: 0, w: 0, h: 0, a: 1, lk: '' };
 function registerWidgets() {
   WG.length = 0;
   document.querySelectorAll('.w').forEach((el, i) => {
@@ -184,6 +298,7 @@ function registerWidgets() {
     });
   });
 }
+function measureDock() { const dr = dock.getBoundingClientRect(); DK.x = dr.left; DK.y = dr.top; DK.w = dr.width; DK.h = dr.height; }
 function measureWidgets() {
   for (const w of WG) {
     let x = 0, y = 0, n = w.el;
@@ -194,6 +309,7 @@ function measureWidgets() {
   }
   heroH = heroEl.offsetHeight || 600;
   contentH = content.offsetHeight;
+  measureDock();
   SC.max = Math.max(0, contentH - cssH);
   if (MF.items.length) measureMorph();
 }
@@ -216,6 +332,7 @@ function popUpdate(w, dt) {
 function uiUpdate(dt) {
   POPB = false; popStagger = 0;
   scrollUpdate(dt);
+  pgUpdate(dt);
   expandUpdate(dt);
   chartUpdate(dt);
   // press: the material flexes and glows under the finger
@@ -253,16 +370,21 @@ function uiUpdate(dt) {
   if (ho !== lastHO) { heroEl.style.opacity = ho; heroEl.style.pointerEvents = heroAlpha < 0.05 ? 'none' : ''; lastHO = ho; }
   const bv = sstep(0.55, 0.95, p).toFixed(3);
   if (bv !== lastBar) { bar.style.setProperty('--bar', bv); lastBar = bv; }
-  const s = PUSH, cx = cssW / 2, cy = cssH / 2;
-  const ct = 'translate3d(' + ((1 - s) * cx).toFixed(2) + 'px,' + (-s * y + (1 - s) * cy).toFixed(2) + 'px,0) scale(' + s.toFixed(4) + ')';
+  const s = PUSH, cx = cssW / 2, cy = cssH / 2, PX = PG.x;
+  PAGE_OP = PG.o;
+  const ct = 'translate3d(' + ((1 - s) * cx + PX).toFixed(2) + 'px,' + (-s * y + (1 - s) * cy).toFixed(2) + 'px,0) scale(' + s.toFixed(4) + ')';
   const fadeN = PAGE_OP;                                  // page text, top bar and the flying copies: always fully there (the sheet panel carries a veil, see expandUpdate)
   const ck = ct + PAGE_OP.toFixed(3);
   if (ck !== lastCT) {
     // The glass is composed in WebGL *under* the DOM, so it cannot blur page
     // text. Instead the page recedes (scale + fade) as the sheet grows over it.
     const fade = fadeN.toFixed(3);
-    content.style.transform = ct; content.style.opacity = fade; bar.style.opacity = fade; lastCT = ck;
+    content.style.transform = ct; content.style.opacity = fade === '1.000' ? '' : fade; $('mini').style.opacity = fade === '1.000' ? '' : fade; lastCT = ck;
   }
+  // the dock steps aside while a sheet is open
+  DK.a = 1 - EX.hide;
+  const dk = DK.a.toFixed(3);
+  if (dk !== DK.lk) { dock.style.opacity = dk === '1.000' ? '' : dk; dock.style.pointerEvents = DK.a < 0.5 ? 'none' : ''; DK.lk = dk; }
   morphUpdate(dt, y, s, fadeN);
   // glass slots
   const kx = cw / cssW, ky = ch / cssH;
@@ -273,13 +395,20 @@ function uiUpdate(dt) {
     const ps = (1 - 0.03 * w.press) * (calm ? 1 : 0.88 + 0.12 * pp);
     let ww = w.w * ps, hh = w.h * ps;
     let x = w.x + (w.w - ww) / 2, yy = w.y - y + (w.inHero ? heroShift : 0) + (w.h - hh) / 2 + (calm ? 0 : (1 - pp) * POP_Y);
-    x = (1 - s) * cx + s * x; yy = (1 - s) * cy + s * yy; ww *= s; hh *= s;
+    x = (1 - s) * cx + s * x + PX; yy = (1 - s) * cy + s * yy; ww *= s; hh *= s;
     // while it zooms, the widget's own glass is off: the sheet slot is drawn with exactly
     // its material at rest, so the swap at either end of the transition is invisible
-    let m = (w.inHero ? heroAlpha : sstep(0, 0.6, pp)) * (EX.w === w ? 0 : 1);
+    let m = (w.inHero ? heroAlpha : sstep(0, 0.6, pp)) * (EX.w === w ? 0 : 1) * PAGE_OP;
     if (yy + hh < -30 || yy > cssH + 30) m = 0;
     RECT[o] = (x + ww / 2) * kx; RECT[o + 1] = ch - (yy + hh / 2) * ky; RECT[o + 2] = ww / 2 * kx; RECT[o + 3] = hh / 2 * ky;
     RECTP[o] = w.r * ps * s * kx; RECTP[o + 1] = m; RECTP[o + 2] = w.thick; RECTP[o + 3] = w.seed;
+  }
+  {
+    const o = DOCK_SLOT * 4;
+    if (CONFIG.glassWidgets && DK.w > 0) {
+      RECT[o] = (DK.x + DK.w / 2) * kx; RECT[o + 1] = ch - (DK.y + DK.h / 2) * ky; RECT[o + 2] = DK.w / 2 * kx; RECT[o + 3] = DK.h / 2 * ky;
+      RECTP[o] = DK.h / 2 * kx; RECTP[o + 1] = DK.a; RECTP[o + 2] = 0.1; RECTP[o + 3] = 0.43;
+    } else RECTP[o + 1] = 0;
   }
   {
     const o = SHEET_SLOT * 4, e = EX.d;
@@ -294,7 +423,7 @@ function uiUpdate(dt) {
   LIGHT_X = lx / ll; LIGHT_Y = ly / ll;
 }
 let POPB = false;
-function uiBusy() { return POPB || SC.mode !== 0 || EX.active || CS.on || (pressW && pressW.press > 0.001); }
+function uiBusy() { return POPB || SC.mode !== 0 || PG.mode !== 0 || PTR.on || EX.active || CS.on || (pressW && pressW.press > 0.001); }
 
 /* =============================================================================
    Shared-element morphs ("matched geometry"). When the same information is
@@ -365,9 +494,9 @@ function measureMorph() {
 function morphUpdate(dt, y, s, fade) {
   if (!MF.layer) return;
   // the flying copies recede with the page when a sheet opens over it
-  const lk = s.toFixed(4) + fade.toFixed(3);
+  const lk = s.toFixed(4) + fade.toFixed(3) + PG.x.toFixed(2);
   if (lk !== MF.lk) {
-    MF.layer.style.transform = s === 1 ? '' : 'translate(' + ((1 - s) * cssW / 2).toFixed(2) + 'px,' + ((1 - s) * cssH / 2).toFixed(2) + 'px) scale(' + s.toFixed(4) + ')';
+    MF.layer.style.transform = s === 1 && PG.x === 0 ? '' : 'translate(' + ((1 - s) * cssW / 2 + PG.x).toFixed(2) + 'px,' + ((1 - s) * cssH / 2).toFixed(2) + 'px) scale(' + s.toFixed(4) + ')';
     MF.layer.style.opacity = fade < 1 ? fade.toFixed(3) : ''; MF.lk = lk;
   }
   // press feedback for the city and the temperature (their originals are invisible hit targets)
@@ -449,7 +578,7 @@ const SP_OPEN = [0.40, 0.9], SP_CLOSE = [0.36, 0.96], SP_BACK = [0.32, 0.82];
 // its first instants, so a fade windowed on that progress is over in a few frames — a cut.
 // EX.q ramps steadily (and turns around mid-way without a jump); while dragging it follows the finger.
 const Q_OPEN = 0.48, Q_CLOSE = 0.40;
-const TINT = 0.94;                                    // the sheet panel is solid while it grows, and settles at this opacity once open
+const TINT = 0.985;                                   // the sheet panel is solid while it grows, and settles at this opacity once open
 const detail = $('detail'), dp = $('dp'), dpi = $('dpi'), dh = $('dh'), db = $('db'), dpv = $('dpv');
 let safeT = 0, safeB = 0, safeL = 0, safeR = 0;
 function measureSafe() {
@@ -501,7 +630,7 @@ function closeDetail(fromPop) {
   detail.classList.remove('live'); detail.setAttribute('aria-hidden', 'true');
   if (!fromPop && history.state && history.state.ciel) { try { history.back(); } catch (e) { } }
 }
-addEventListener('popstate', () => closeDetail(true));
+addEventListener('popstate', () => { if (placesOpen) closePlaces(true); else closeDetail(true); });
 $('dClose').addEventListener('click', () => closeDetail(false));
 function expandUpdate(dt) {
   if (!EX.active) return;
@@ -685,22 +814,26 @@ function setText(el, t) { t = String(t); if (el.textContent !== t) el.textConten
 let heroCol = 0;
 function renderHero() {
   sampleAt(colS[heroCol] || 0, H);
-  const name = LOC ? (LOC.name || STR.myLoc) : '…';
+  const name = CUR ? (CUR.name || STR.myLoc) : LOC ? (LOC.name || STR.myLoc) : '…';
   setText($('cityName'), name); heroText(0, name);
-  $('city').classList.toggle('gps', !!(LOC && LOC.src === 'gps'));
+  $('city').classList.toggle('gps', !!(CUR && CUR.src === 'gps'));
+  document.body.classList.toggle('loading', !DATA || !!(CUR && LOC && LOC.id !== CUR.id));
+  const nowS = Date.now() / 1000;
+  setText($('local'), DATA ? cap(fmt(fmtLong, nowS)) + ' · ' + fmt(fmtHour, nowS) : '');
   const when = $('when'), whenWas = when.hidden;
   when.hidden = heroCol === 0;
   if (heroCol) setText($('whenT'), dayName(H.t) + ' ' + fmt(fmtHour, H.t));
-  if (!DATA) { if (when.hidden !== whenWas && WG.length) measureWidgets(); return; }
+  if (!DATA) { setText($('tempN'), '--'); heroText(1, '--°', '--<i>°</i>'); setText($('cond'), ''); heroText(2, ''); setText($('outlook'), ''); setHTML($('hl'), '');
+    if (when.hidden !== whenWas && WG.length) measureWidgets(); return; }
   setText($('tempN'), fT(H.temp)); heroText(1, fT(H.temp) + '°', fT(H.temp) + '<i>°</i>');
   setText($('cond'), WMO[H.code] || ''); heroText(2, WMO[H.code] || '');
   const mk = name + '|' + fT(H.temp) + '|' + (WMO[H.code] || '');
   if (MF.key !== mk) { MF.key = mk; if (MF.items.length) measureMorph(); }   // a new width moves the bar's targets
   const di = dayIndex(H.t), d = DATA.daily;
-  setText($('hl'), di >= 0 ? fT(d.temperature_2m_max[di]) + '° / ' + fT(d.temperature_2m_min[di]) + '°' : '');
+  setHTML($('hl'), di >= 0 ? '<span><b>↑</b>' + fT(d.temperature_2m_max[di]) + '°</span><span><b>↓</b>' + fT(d.temperature_2m_min[di]) + '°</span>' : '');
   setText($('hNote'), H.pp >= 10 ? STR.precip + ' ' + Math.round(H.pp) + ' %' : '');
   const aqi = $('aqi'), wasHidden = aqi.hidden;
-  if (AQ && AQ.aqi != null) { aqi.hidden = false; setText($('aqiT'), STR.aqi + ' ' + Math.round(AQ.aqi)); } else aqi.hidden = true;
+  if (AQ && AQ.aqi != null) { aqi.hidden = false; setText($('aqiT'), STR.aqi + ' ' + Math.round(AQ.aqi) + ' · ' + STR.aqiLv[aqiLevel(AQ.aqi)]); aqi.style.setProperty('--aq', AQI_COL[aqiLevel(AQ.aqi)]); } else aqi.hidden = true;
   renderTiles();
   // the AQI pill's glass follows the pill as the scrub pill appears / changes width
   // (one layout read per hour tick — never per frame)
@@ -793,6 +926,42 @@ htrack.addEventListener('click', e => {
 });
 $('when').addEventListener('click', () => { markInteraction(); hscroll.scrollTo({ left: 0, behavior: reduceMotion.matches ? 'auto' : 'smooth' }); });
 
+// The outlook: one or two plain sentences about what's coming — rain (from the 15-minute
+// nowcast when it's close), when it stops, the next temperature turn, strong gusts.
+const precipKind = c => c >= 95 ? 2 : SNOW_FLOOR[c] !== undefined ? 1 : 0;
+const wet = h => h.precip >= 0.1 || (h.code >= 51 && h.pp >= 40);
+function outlook() {
+  if (!DATA || !HOURS.length) return '';
+  const N = Math.min(HOURS.length, 25), now = Date.now() / 1000, today = fmt(fmtDate, now), h0 = HOURS[0];
+  const when = t => (fmt(fmtDate, t) === today ? '' : dayName(t) + ' ') + fmt(fmtHour, t);
+  const out = [];
+  let soon = 0;
+  const m = DATA.minutely_15;
+  if (m && m.time && m.precipitation && !wet(h0))
+    for (let i = 0; i < m.time.length; i++) { const t = m.time[i]; if (t > now && t < now + 7200 && num(m.precipitation[i]) >= 0.1) { soon = t; break; } }
+  if (wet(h0)) {
+    let end = -1;
+    for (let k = 1; k < N; k++) if (!wet(HOURS[k]) && (k + 1 >= N || !wet(HOURS[k + 1]))) { end = k; break; }
+    out.push(end > 0 ? tr(STR.olUntil[precipKind(h0.code)], when(HOURS[end].t)) : STR.olAllDay[precipKind(h0.code)]);
+  } else if (soon) {
+    const k = HOURS.find(h => h.code >= 51 && h.t >= soon - 3600);
+    out.push(tr(STR.olSoon[precipKind(k ? k.code : 61)], Math.max(5, Math.round((soon - now) / 300) * 5)));
+  } else {
+    const st = HOURS.slice(1, N).find(wet);
+    out.push(st ? tr(STR.olFrom[precipKind(st.code)], when(st.t)) : STR.olDry);
+  }
+  let gust = 0; for (let k = 0; k < Math.min(HOURS.length, 13); k++) gust = Math.max(gust, HOURS[k].gust);
+  if (gust >= 60) out.push(tr(STR.olGust, fW(gust).join(' ')));
+  else {
+    let hi = h0, lo = h0;
+    for (let k = 1; k < N; k++) { if (HOURS[k].temp > hi.temp) hi = HOURS[k]; if (HOURS[k].temp < lo.temp) lo = HOURS[k]; }
+    const up = hi.temp - h0.temp, dn = h0.temp - lo.temp;
+    if (up >= 2 && (up >= dn || hi.t < lo.t)) out.push(tr(STR.olHigh, fT(hi.temp) + '°', when(hi.t)));
+    else if (dn >= 2) out.push(tr(STR.olLow, fT(lo.temp) + '°', when(lo.t)));
+  }
+  return out.join(' ');
+}
+
 function renderDays() {
   if (!DATA) return;
   const d = DATA.daily, today = fmt(fmtDate, Date.now() / 1000), n = Math.min(7, d.time.length);
@@ -803,13 +972,11 @@ function renderDays() {
   for (let i = 0; i < n; i++) {
     const t = toUnix(d.time[i], TZOFF) + 43200, isToday = fmt(fmtDate, t) === today;
     const lo = num(d.temperature_2m_min[i]), hi = num(d.temperature_2m_max[i]);
-    const ws = num(d.wind_speed_10m_max && d.wind_speed_10m_max[i]), wd = num(d.wind_direction_10m_dominant && d.wind_direction_10m_dominant[i]);
-    const w = fW(ws);
     const left = ((lo - wmin) / span * 100).toFixed(1), width = Math.max(6, (hi - lo) / span * 100).toFixed(1);
     const dot = isToday ? '<b style="left:' + clamp((cur - wmin) / span * 100, 0, 100).toFixed(1) + '%"></b>' : '';
+    const pp = Math.round(num(d.precipitation_probability_max && d.precipitation_probability_max[i]) / 10) * 10;
     html += '<div class="row"><span class="d">' + (isToday ? STR.today : dayName(t)) + '</span>' +
-      '<span class="wd"><svg viewBox="0 0 24 24" style="transform:rotate(' + Math.round(wd + 180) + 'deg)"><use href="#i-arrow"/></svg>' + STR.dirs[dir8(wd)] + ' ' + w[0] + ' ' + w[1] + '</span>' +
-      ic(glyph(num(d.weather_code[i]), true)) + '<span class="lo">' + fT(lo) + '°</span>' +
+      '<span class="dw">' + ic(glyph(num(d.weather_code[i]), true)) + (pp >= 20 ? '<i>' + pp + '%</i>' : '') + '</span><span class="lo">' + fT(lo) + '°</span>' +
       '<span class="rbar"><i style="left:' + left + '%;width:' + width + '%;background:linear-gradient(90deg,' + tColor(lo) + ',' + tColor(hi) + ')"></i>' + dot + '</span>' +
       '<span class="hi">' + fT(hi) + '°</span></div>';
   }
@@ -853,31 +1020,40 @@ function sunArc(si, w, h) {
     '<path d="M' + x0 + ' ' + base + 'Q' + (w / 2) + ' ' + (top - (base - top)) + ' ' + x1 + ' ' + base + '" stroke="rgba(255,255,255,.55)" stroke-width="2" fill="none"/>' +
     (si.up ? '<circle cx="' + sx.toFixed(1) + '" cy="' + sy.toFixed(1) + '" r="5.5" fill="#ffd25e"/><circle cx="' + sx.toFixed(1) + '" cy="' + sy.toFixed(1) + '" r="11" fill="#ffd25e" opacity=".22"/>' : '');
 }
+function ring(frac, color, size) {
+  const r = 27, c = 2 * Math.PI * r, f = clamp(frac, 0, 1);
+  return '<svg class="g" viewBox="0 0 76 76"' + (size ? ' width="' + size + '" height="' + size + '"' : '') + '><circle cx="38" cy="38" r="' + r + '" fill="none" stroke="rgba(255,255,255,.13)" stroke-width="7"/>' +
+    '<circle cx="38" cy="38" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="7" stroke-linecap="round" stroke-dasharray="' + (c * f).toFixed(1) + ' ' + c.toFixed(1) + '" transform="rotate(-90 38 38)"/></svg>';
+}
+const head = (icon, label) => '<h3 class="wh">' + sym(icon) + '<span>' + label + '</span></h3>';
 function renderTiles() {
   if (!DATA) return;
   // UV
   const uv = Math.max(0, H.uv);
-  setHTML($('tUV'), '<h3 class="wh">' + sym('uv') + '<span>' + STR.uvT + '</span></h3><div class="v">' + STR.uv[uvLevel(uv)] + '</div>' + uvGauge(uv));
+  setHTML($('tUV'), head('uv', STR.uvT) + uvGauge(uv).replace(/<text[^]*?<\/text>/, '') + '<div class="v">' + Math.round(uv) + '</div><div class="s">' + STR.uv[uvLevel(uv)] + '</div>');
   // wind
   const w = fW(H.wspd);
-  setHTML($('tWind'), '<h3 class="wh">' + sym('wind') + '<span>' + STR.wind + '</span></h3><div class="v">' + w[0] + '<small>' + w[1] + '</small></div><div class="s">' + STR.dirsL[dir8(H.wdir)] + '</div>' + compass(H.wdir));
-  // sun
+  setHTML($('tWind'), head('wind', STR.wind) + compass(H.wdir) + '<div class="v">' + w[0] + '<small>' + w[1] + '</small></div><div class="s">' + STR.dirsL[dir8(H.wdir)] + (H.gust > H.wspd + 8 ? ' · ' + STR.gusts + ' ' + fW(H.gust)[0] : '') + '</div>');
+  // sun: the day's arc across the full width
   const si = sunInfo(H.t);
-  setHTML($('tSun'), '<h3 class="wh">' + sym('sunrise') + '<span>' + (si ? si.evL : STR.rise) + '</span></h3><div class="v">' + (si ? fmt(fmtHour, si.evT) : '–') + '</div>' +
-    (si ? '<svg class="g wide" viewBox="0 0 106 64">' + sunArc(si, 106, 54) + '<g font-size="8.5" fill="rgba(255,255,255,.65)" text-anchor="middle"><text x="12" y="63">' + fmt(fmtHour, si.rise) + '</text><text x="94" y="63">' + fmt(fmtHour, si.set) + '</text></g></svg>' : ''));
-  // feels like
-  const dlt = H.app - H.temp;
-  setHTML($('tFeels'), '<h3 class="wh">' + sym('therm') + '<span>' + STR.feels + '</span></h3><div class="v">' + fT(H.app) + '°</div><div class="s">' + (dlt < -1.5 ? STR.feelsColder : dlt > 1.5 ? STR.feelsWarmer : STR.feelsSame) + '</div>');
+  setHTML($('tSun'), head('sunrise', si ? si.evL : STR.rise) + (si ? '<svg class="g arc" viewBox="0 0 200 104">' + sunArc(si, 200, 100) + '</svg>' : '') +
+    '<div class="v">' + (si ? fmt(fmtHour, si.evT) : '–') + '</div>' + (si ? '<div class="s">' + STR.rise + ' ' + fmt(fmtHour, si.rise) + ' · ' + STR.set + ' ' + fmt(fmtHour, si.set) + '</div>' : ''));
+  // feels like: where it feels vs where it is, on one temperature scale
+  const dlt = H.app - H.temp, lo = Math.min(H.app, H.temp) - 5, hi = Math.max(H.app, H.temp) + 5;
+  const pos = v => clamp((v - lo) / (hi - lo) * 100, 0, 100).toFixed(1);
+  setHTML($('tFeels'), head('therm', STR.feels) + '<div class="g bar"><div class="fb" style="background:linear-gradient(90deg,' + tColor(lo) + ',' + tColor(hi) + ')">' +
+    '<u style="left:' + pos(H.temp) + '%"></u><b style="left:' + pos(H.app) + '%"></b></div><span class="fl">' + STR.actual + ' ' + fT(H.temp) + '°</span></div>' +
+    '<div class="v">' + fT(H.app) + '°</div><div class="s">' + (dlt < -1.5 ? STR.feelsColder : dlt > 1.5 ? STR.feelsWarmer : STR.feelsSame) + '</div>');
   // humidity
   const hum = clamp(H.hum, 0, 100);
-  setHTML($('tHum'), '<h3 class="wh">' + sym('drop') + '<span>' + STR.hum + '</span></h3><div class="v">' + Math.round(hum) + '<small>%</small></div><div class="s">' + STR.dew + ' ' + fT(H.dew) + '°</div>' +
-    '<svg class="g" viewBox="0 0 76 76"><rect x="30" y="8" width="16" height="60" rx="8" fill="rgba(255,255,255,.12)"/><rect x="30" y="' + (8 + 60 * (1 - hum / 100)).toFixed(1) + '" width="16" height="' + (60 * hum / 100).toFixed(1) + '" rx="8" fill="#7cc4ff"/></svg>');
+  setHTML($('tHum'), head('drop', STR.hum) + ring(hum / 100, '#7cc4ff') + '<div class="v">' + Math.round(hum) + '<small>%</small></div><div class="s">' + STR.dew + ' ' + fT(H.dew) + '°</div>');
   // pressure
   sampleAt((colS[heroCol] || 0) + 3, TMP);
   const trd = TMP.pres - H.pres, pa = GA0 + (GA1 - GA0) * clamp((H.pres - 960) / 100, 0, 1);
-  setHTML($('tPres'), '<h3 class="wh">' + sym('gauge') + '<span>' + STR.pres + '</span></h3><div class="v">' + Math.round(H.pres) + '<small>hPa</small></div><div class="s">' + (trd > 0.6 ? STR.up : trd < -0.6 ? STR.down : STR.steady) + '</div>' +
-    '<svg class="g" viewBox="0 0 76 76"><path d="' + arcPath(38, 40, 28, GA0, GA1) + '" stroke="rgba(255,255,255,.18)" stroke-width="6" fill="none" stroke-linecap="round" stroke-dasharray="1.2 3.2"/>' +
-    '<line x1="38" y1="40" x2="' + (38 + Math.cos(pa) * 24).toFixed(1) + '" y2="' + (40 + Math.sin(pa) * 24).toFixed(1) + '" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/><circle cx="38" cy="40" r="3.5" fill="#fff"/></svg>');
+  setHTML($('tPres'), head('gauge', STR.pres) +
+    '<svg class="g" viewBox="0 0 76 76"><path d="' + arcPath(38, 40, 28, GA0, GA1) + '" stroke="rgba(255,255,255,.22)" stroke-width="6" fill="none" stroke-linecap="round" stroke-dasharray="1.2 3.2"/>' +
+    '<line x1="38" y1="40" x2="' + (38 + Math.cos(pa) * 24).toFixed(1) + '" y2="' + (40 + Math.sin(pa) * 24).toFixed(1) + '" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/><circle cx="38" cy="40" r="3.5" fill="#fff"/></svg>' +
+    '<div class="v">' + Math.round(H.pres) + '<small>hPa</small></div><div class="s">' + (trd > 0.6 ? STR.up : trd < -0.6 ? STR.down : STR.steady) + '</div>');
 }
 
 /* =============================================================================
@@ -893,7 +1069,7 @@ const SHEETS = ['hours', 'days', 'uv', 'wind', 'sun', 'feels', 'hum', 'pres', 'a
 const PANES = {};                                       // key → { el, k, title, icon, chart }
 let activePane = null, paneGen = 0, warmTimer = 0, warmQ = [];
 const whenIdle = window.requestIdleCallback ? f => requestIdleCallback(f, { timeout: 1500 }) : f => setTimeout(f, 50);
-const paneKey = () => paneGen + '|' + units + '|' + heroCol + '|' + cssW + '|' + (AQ ? AQ.aqi : '-');
+const paneKey = () => paneGen + '|' + units + CONFIG.windUnit + '|' + heroCol + '|' + cssW + '|' + (AQ ? AQ.aqi : '-');
 function buildPane(key) {
   const k = paneKey();
   let p = PANES[key];
@@ -1164,13 +1340,21 @@ function renderDetail(key) {
    Menu, status
    ============================================================================= */
 const menu = $('menu');
-$('uLbl').textContent = STR.units; $('mRefreshL').textContent = STR.refresh; $('mDebugL').textContent = STR.stats;
-function syncUnits() { menu.querySelectorAll('[data-u]').forEach(el => el.classList.toggle('on', el.dataset.u === units)); }
-function setUnits(u) { units = u; store.set('ciel:units', u); syncUnits(); renderAll(); }
+$('uLbl').textContent = STR.units; $('wLbl').textContent = STR.windU; $('mRefreshL').textContent = STR.refresh; $('mDebugL').textContent = STR.stats;
+function syncUnits() {
+  menu.querySelectorAll('[data-u]').forEach(el => el.classList.toggle('on', el.dataset.u === units));
+  menu.querySelectorAll('[data-wu]').forEach(el => el.classList.toggle('on', el.dataset.wu === CONFIG.windUnit));
+}
+function setUnits(u) { units = u; store.set('ciel:units', u); syncUnits(); renderAll(); if (placesOpen) renderPlaces(); }
+function setWind(u) { CONFIG.windUnit = u; store.set('ciel:wind', u); syncUnits(); renderAll(); }
 $('menuBtn').addEventListener('click', e => { e.stopPropagation(); menu.classList.toggle('open'); setStatus(); });
-menu.addEventListener('click', e => { e.stopPropagation(); const u = e.target.closest('[data-u]'); if (u) setUnits(u.dataset.u); });
+menu.addEventListener('click', e => {
+  e.stopPropagation();
+  const u = e.target.closest('[data-u]'); if (u) setUnits(u.dataset.u);
+  const wu = e.target.closest('[data-wu]'); if (wu) setWind(wu.dataset.wu);
+});
 document.addEventListener('click', () => menu.classList.remove('open'));
-$('mRefresh').addEventListener('click', () => { menu.classList.remove('open'); refresh(); });
+$('mRefresh').addEventListener('click', () => { menu.classList.remove('open'); PTR.on = true; refresh(); });
 $('mDebug').addEventListener('click', () => { menu.classList.remove('open'); toggleDebug(); });
 $('temp').addEventListener('click', e => { e.stopPropagation(); setUnits(units === 'C' ? 'F' : 'C'); });
 function toggleDebug() { $('dbg').hidden = !$('dbg').hidden; }
@@ -1185,16 +1369,23 @@ function setStatus(kind) {
   $('netT').textContent = txt + (t && statusKind !== 'locErr' ? ' · ' + t : '');
   $('foot').innerHTML = (t ? STR.updated + ' ' + t + '<br>' : '') + STR.credits;
 }
+let toastT = 0;
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2000);
+}
 
 /* =============================================================================
    Fetching
    ============================================================================= */
-const CUR = 'temperature_2m,apparent_temperature,is_day,precipitation,rain,showers,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m';
+const CUR_F = 'temperature_2m,apparent_temperature,is_day,precipitation,rain,showers,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m';
 const HRS = 'temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,pressure_msl,precipitation_probability,precipitation,rain,showers,snowfall,weather_code,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index,is_day';
 const DLY = 'weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,wind_direction_10m_dominant';
+const OM = 'https://api.open-meteo.com/v1/forecast';
 async function fetchForecast(lat, lon) {
-  const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat.toFixed(4) + '&longitude=' + lon.toFixed(4) +
-    '&current=' + CUR + '&hourly=' + HRS + '&daily=' + DLY + '&timezone=auto&timeformat=unixtime&forecast_days=7&forecast_hours=48';
+  const url = OM + '?latitude=' + lat.toFixed(4) + '&longitude=' + lon.toFixed(4) +
+    '&current=' + CUR_F + '&hourly=' + HRS + '&daily=' + DLY + '&minutely_15=precipitation&forecast_minutely_15=8' +
+    '&timezone=auto&timeformat=unixtime&forecast_days=7&forecast_hours=48';
   const r = await fetch(url);
   if (!r.ok) throw new Error('forecast ' + r.status);
   const j = await r.json();
@@ -1207,6 +1398,19 @@ async function fetchAQ(lat, lon) {
     const c = (await r.json()).current || {};
     return typeof c.european_aqi === 'number' ? { aqi: c.european_aqi, pm2_5: c.pm2_5, pm10: c.pm10, o3: c.ozone, no2: c.nitrogen_dioxide } : null;
   } catch (e) { return null; }
+}
+// one request for the conditions of every place in the list
+async function fetchSummaries(list) {
+  if (!list.length) return;
+  const r = await fetch(OM + '?latitude=' + list.map(p => p.lat.toFixed(4)).join(',') + '&longitude=' + list.map(p => p.lon.toFixed(4)).join(',') +
+    '&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&timezone=auto&timeformat=unixtime&forecast_days=1');
+  if (!r.ok) throw new Error('summary ' + r.status);
+  let j = await r.json(); if (!Array.isArray(j)) j = [j];
+  j.forEach((o, i) => {
+    const p = list[i], c = o && o.current; if (!p || !c) return;
+    SUMM[p.id] = { temp: num(c.temperature_2m), code: num(c.weather_code), isDay: num(c.is_day), hi: num(o.daily.temperature_2m_max[0]), lo: num(o.daily.temperature_2m_min[0]),
+      tz: o.timezone, t: Date.now() };
+  });
 }
 async function reverseName(lat, lon) {
   try {
@@ -1221,80 +1425,298 @@ function locate() {
     navigator.geolocation.getCurrentPosition(p => res(p.coords), rej, { enableHighAccuracy: false, timeout: 12000, maximumAge: 600000 });
   });
 }
-function renderAll() { renderHours(); renderDays(); renderHero(); measureWidgets(); prewarm(800); }
+function renderAll() { renderHours(); setText($('outlook'), outlook()); renderDays(); renderHero(); measureWidgets(); prewarm(800); }
 function applyData(loc, data, fetchedAt, snap) {
   LOC = loc; DATA = data; FETCHED = fetchedAt; TZOFF = num(data.utc_offset_seconds); hemi = loc.lat < 0 ? -1 : 1;
+  document.body.classList.remove('nodata');
   makeFormatters();
   renderAll();
   updateTargets(); setStatus('');
-  if (snap) { P.set(T); V.fill(0); }
+  if (snap) { P.set(T); V.fill(0); GEO.on = false; }
 }
-let busy = false;
+// Fetch a place's forecast (re-locating first for the GPS place); shown if it is still the one on screen.
+const inflight = new Set();
 async function refresh(useGps) {
-  if (busy) return; busy = true; setStatus('updating');
+  const place = useGps ? (GPS || { id: 'gps', src: 'gps' }) : CUR;
+  if (!place) { PTR.on = false; return; }
+  if (inflight.has(place.id)) return;
+  inflight.add(place.id);
+  if (CUR && place.id === CUR.id) setStatus('updating');
   try {
-    let loc = LOC;
-    if (useGps || !loc || loc.src === 'gps') {
+    let loc = place;
+    if (place.src === 'gps') {
       try {
         const c = await locate();
-        const moved = !loc || loc.src !== 'gps' || Math.abs(c.latitude - loc.lat) + Math.abs(c.longitude - loc.lon) > 0.02;
-        loc = { lat: c.latitude, lon: c.longitude, name: moved ? null : loc.name, src: 'gps' };
+        const moved = !place.lat || Math.abs(c.latitude - place.lat) + Math.abs(c.longitude - place.lon) > 0.02;
+        loc = { id: 'gps', src: 'gps', lat: c.latitude, lon: c.longitude, name: moved ? null : place.name };
         if (!loc.name) loc.name = await reverseName(loc.lat, loc.lon);
+        GPS = loc; if (CUR && CUR.id === 'gps') CUR = loc;
+        savePlaces(); renderDock();
       } catch (e) {
-        if (!loc || useGps) { setStatus('locErr'); if (!LOC) openSheet(); return; }
+        if (!place.lat || useGps) { if (CUR && CUR.id === place.id) { setStatus('locErr'); PG.failed = true; } if (useGps) throw e; return; }
       }
     }
     const [data, aq] = await Promise.all([fetchForecast(loc.lat, loc.lon), fetchAQ(loc.lat, loc.lon)]);
-    AQ = aq;
-    applyData(loc, data, Date.now(), !DATA);
-    store.set('ciel:v3', { loc, data, aq, t: FETCHED });
+    const t = Date.now();
+    wxSet(loc.id, { data, aq, t });
+    SUMM[loc.id] = { temp: num(data.current && data.current.temperature_2m), code: num(data.current && data.current.weather_code), isDay: num(data.current && data.current.is_day),
+      hi: num(data.daily.temperature_2m_max[0]), lo: num(data.daily.temperature_2m_min[0]), tz: data.timezone, t };
+    if (CUR && CUR.id === loc.id) { AQ = aq; applyData(CUR, data, t, !DATA); }
+    if (placesOpen) renderPlaces();
   } catch (e) {
-    setStatus(navigator.onLine === false ? 'offline' : 'error');
-  } finally { busy = false; }
+    if (CUR && CUR.id === place.id) { setStatus(navigator.onLine === false ? 'offline' : 'error'); PG.failed = true; }
+    if (useGps) throw e;
+  } finally {
+    inflight.delete(place.id);
+    if (!inflight.size) PTR.on = false;
+  }
 }
 
-/* ── city search ── */
-const sheet = $('sheet'), qIn = $('q'), results = $('results');
-qIn.placeholder = STR.search; $('gpsLbl').textContent = STR.useLoc;
-let searchTimer = 0, searchSeq = 0;
-function openSheet() {
-  sheet.hidden = false; qIn.value = ''; results.innerHTML = '';
-  requestAnimationFrame(() => requestAnimationFrame(() => sheet.classList.add('open')));
-  setTimeout(() => qIn.focus(), 60);
+/* =============================================================================
+   Places — the GPS place (when location is in use), the favourites in their
+   order, and a searched place being previewed (not yet a favourite): one page
+   each, one dot each. Every place's last forecast is kept, so switching shows
+   it at once and refreshes behind if it's stale.
+   ============================================================================= */
+const pid = (lat, lon) => (+lat).toFixed(3) + ',' + (+lon).toFixed(3);
+let FAVS = [], GPS = null, PREVIEW = null, CUR = null;
+const WX = {}, SUMM = {};
+const pagesList = () => { const a = []; if (GPS) a.push(GPS); a.push(...FAVS); if (PREVIEW && !isFav(PREVIEW)) a.push(PREVIEW); return a; };
+const isFav = p => !!p && FAVS.some(f => f.id === p.id);
+const bare = p => ({ id: p.id, name: p.name, region: p.region || '', lat: p.lat, lon: p.lon });
+function savePlaces() { store.set('ciel:places', FAVS); store.set('ciel:gps', GPS); store.set('ciel:active', CUR ? (CUR.src === 'gps' ? 'gps' : bare(CUR)) : null); }
+function wxGet(id) { if (!(id in WX)) WX[id] = store.get('ciel:wx:' + id); return WX[id]; }
+function wxSet(id, v) { WX[id] = v; store.set('ciel:wx:' + id, v); pruneWx(); }
+function pruneWx() {   // keep the forecasts of the places in the list (and the one on screen), nothing else
+  const keep = new Set(pagesList().map(p => 'ciel:wx:' + p.id));
+  try { for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.startsWith('ciel:wx:') && !keep.has(k)) localStorage.removeItem(k); } } catch (e) { }
 }
-function closeSheet() {
-  sheet.classList.remove('open'); qIn.blur();
-  setTimeout(() => { if (!sheet.classList.contains('open')) sheet.hidden = true; }, 320);
+// Put a place on screen (the pager calls this while the page is invisible)
+function showPlace(p) {
+  CUR = p;
+  if (p.src !== 'gps' && !isFav(p)) PREVIEW = p; else if (PREVIEW && PREVIEW.id !== p.id) PREVIEW = null;
+  heroCol = 0; lastCol = 0; scrubTarget = 0; hscroll.scrollLeft = 0;
+  const c = wxGet(p.id);
+  if (c && c.data) {
+    AQ = c.aq || null; applyData(p, c.data, c.t, false);
+    if (Date.now() - c.t > 10 * 60000) refresh();
+  } else {
+    LOC = p; DATA = null; AQ = null; FETCHED = 0; hemi = p.lat < 0 ? -1 : 1;
+    document.body.classList.add('nodata'); renderHero(); measureWidgets();
+    refresh();
+  }
+  renderDock(); savePlaces(); pruneWx();
+  if (placesOpen) renderPlaces();
 }
-$('addBtn').addEventListener('click', e => { e.stopPropagation(); openSheet(); });
-$('city').addEventListener('click', e => { e.stopPropagation(); openSheet(); });
-$('close').addEventListener('click', closeSheet);
-sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
-addEventListener('keydown', e => { if (e.key === 'Escape') { if (!sheet.hidden) closeSheet(); else if (EX.open) closeDetail(false); menu.classList.remove('open'); } });
-$('gps').addEventListener('click', () => { $('gpsLbl').textContent = STR.locating; refresh(true).then(() => { $('gpsLbl').textContent = STR.useLoc; if (LOC && LOC.src === 'gps') closeSheet(); }); });
+function toggleFav(p) {
+  if (!p || p.src === 'gps') return;
+  const i = FAVS.findIndex(f => f.id === p.id);
+  if (i >= 0) { FAVS.splice(i, 1); if (CUR && CUR.id === p.id) PREVIEW = CUR; toast(tr(STR.removed, p.name)); }
+  else { FAVS.push(bare(p)); if (PREVIEW && PREVIEW.id === p.id) PREVIEW = null; toast(tr(STR.added, p.name)); }
+  if (navigator.vibrate) navigator.vibrate(8);
+  savePlaces(); renderDock();
+}
+
+/* ── the dock ── */
+const dotsEl = $('dots'), favBtn = $('favBtn');
+function renderDock() {
+  const a = pagesList();
+  let h = '';
+  for (const p of a) {
+    const on = CUR && p.id === CUR.id ? ' on' : '';
+    h += p.src === 'gps' ? '<i class="gps' + on + '"><svg viewBox="0 0 24 24"><use href="#i-loc"/></svg></i>' : '<i class="' + (isFav(p) ? '' : 'pv') + on + '"></i>';
+  }
+  setHTML(dotsEl, h);
+  dotsEl.style.visibility = a.length > 1 ? '' : 'hidden';
+  const gps = !!(CUR && CUR.src === 'gps'), fav = isFav(CUR);
+  favBtn.classList.toggle('gps', gps); favBtn.classList.toggle('on', fav);
+  setHTML(favBtn, '<svg viewBox="0 0 24 24"><use href="#i-' + (gps ? 'target' : fav ? 'starF' : 'star') + '"/></svg>');
+  favBtn.setAttribute('aria-label', gps ? STR.relocate : fav ? STR.unfav : STR.fav);
+  favBtn.setAttribute('aria-pressed', fav ? 'true' : 'false');
+  measureDock();
+}
+favBtn.addEventListener('click', e => {
+  e.stopPropagation(); markInteraction();
+  if (CUR && CUR.src === 'gps') { PTR.on = true; refresh(true).catch(() => toast(STR.locErr)); }
+  else toggleFav(CUR);
+});
+$('listBtn').addEventListener('click', e => { e.stopPropagation(); openPlaces(); });
+dotsEl.addEventListener('click', e => {   // a tap left or right of the current dot steps that way
+  e.stopPropagation();
+  const on = dotsEl.querySelector('.on'); if (!on) return;
+  const r = on.getBoundingClientRect(), dir = e.clientX < r.left + r.width / 2 ? -1 : 1;
+  goTo(neighbour(dir), dir);
+});
+
+/* ── the places screen ── */
+const places = $('places'), plist = $('plist'), qIn = $('q'), results = $('results');
+let placesOpen = false, editing = false, searchTimer = 0, searchSeq = 0, lastResults = [];
+$('pTitle').textContent = STR.places; qIn.placeholder = STR.searchP; $('pEdit').textContent = STR.edit;
+// a card's colour is its sky: day / night × clear / cloud / rain / snow / fog / storm
+function skyGrad(code, day) {
+  const g = code >= 95 ? ['#2b2342', '#54447a'] : SNOW_FLOOR[code] !== undefined ? (day ? ['#6f83a6', '#aebcd4'] : ['#26304a', '#46557a'])
+    : code >= 51 ? (day ? ['#44546e', '#6d7f99'] : ['#161e2d', '#2f3a50']) : (code === 45 || code === 48) ? (day ? ['#6a717c', '#9aa1ab'] : ['#23272f', '#41474f'])
+    : code === 3 ? (day ? ['#4f6584', '#8296b4'] : ['#1a2233', '#364157']) : code >= 1 ? (day ? ['#2a66b4', '#71a3dc'] : ['#0c1633', '#2a3c68'])
+    : (day ? ['#1d68cc', '#5ea9ee'] : ['#060b20', '#1b2850']);
+  return 'linear-gradient(160deg,' + g[1] + ' 0%,' + g[0] + ' 100%)';
+}
+function placeInfo(p) {
+  const c = wxGet(p.id), s = SUMM[p.id];
+  if (s && (!c || s.t >= c.t)) return s;
+  if (c && c.data && c.data.current) { const d = c.data; return { temp: num(d.current.temperature_2m), code: num(d.current.weather_code), isDay: num(d.current.is_day), hi: num(d.daily.temperature_2m_max[0]), lo: num(d.daily.temperature_2m_min[0]), tz: d.timezone }; }
+  return null;
+}
+function localClock(tz) { try { return new Intl.DateTimeFormat(LANG, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: tz }).format(new Date()); } catch (e) { return ''; } }
+function placeCard(p) {
+  const s = placeInfo(p), gps = p.src === 'gps', cur = CUR && CUR.id === p.id;
+  const sub = gps ? (p.name || STR.myLoc) + (s && s.tz ? ' · ' + localClock(s.tz) : '') : (s && s.tz ? localClock(s.tz) : '') + (p.region ? (s && s.tz ? ' · ' : '') + p.region : '');
+  return '<div class="pl' + (gps ? ' gps' : '') + (cur ? ' cur' : '') + '" data-id="' + esc(p.id) + '" role="button" tabindex="0" style="--bg:' + (s ? skyGrad(s.code, s.isDay) : 'rgba(255,255,255,.08)') + '">' +
+    '<button class="ctl rm" aria-label="' + esc(STR.unfav) + '"><svg viewBox="0 0 24 24"><use href="#i-minus"/></svg></button>' +
+    '<div class="pn"><b>' + (gps ? sym('loc') + esc(STR.myLoc) : esc(p.name)) + '</b><small>' + esc(sub) + '</small><span>' + (s ? esc(WMO[s.code] || '') : '') + '</span></div>' +
+    '<div class="pt"><b>' + (s ? fT(s.temp) + '°' : '--') + '</b>' + (s ? ic(glyph(s.code, s.isDay)) + '<span>↑' + fT(s.hi) + '°  ↓' + fT(s.lo) + '°</span>' : '') + '</div>' +
+    '<span class="ctl grip" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#i-grip"/></svg></span></div>';
+}
+function renderPlaces() {
+  let h = '';
+  if (!GPS && !editing) h += '<button class="pl locate press" id="pLocate">' + sym('target') + '<b>' + esc(STR.useLoc) + '</b></button>';
+  if (GPS) h += placeCard(GPS);
+  for (const f of FAVS) h += placeCard(f);
+  if (!FAVS.length) h += '<div class="pempty"><b>' + esc(STR.noPlaces) + '</b>' + esc(STR.noPlacesTxt) + '</div>';
+  plist.innerHTML = h;
+  plist.classList.toggle('edit', editing);
+  $('pEdit').hidden = !FAVS.length;
+  $('pEdit').textContent = editing ? STR.done : STR.edit;
+}
+function openPlaces(focus) {
+  if (placesOpen) return;
+  placesOpen = true; editing = false; menu.classList.remove('open');
+  places.hidden = false; qIn.value = ''; $('qClear').hidden = true; results.hidden = true; plist.hidden = false;
+  renderPlaces();
+  requestAnimationFrame(() => requestAnimationFrame(() => places.classList.add('open')));
+  if (focus) setTimeout(() => qIn.focus(), 80);
+  try { history.pushState({ ciel: 'places' }, ''); } catch (e) { }
+  const list = (GPS ? [GPS] : []).concat(FAVS).filter(p => p.lat != null && (!SUMM[p.id] || Date.now() - SUMM[p.id].t > 5 * 60000));
+  fetchSummaries(list).then(() => { if (placesOpen && !editing) renderPlaces(); }).catch(() => { });
+}
+function closePlaces(fromPop) {
+  if (!placesOpen) return;
+  placesOpen = false; editing = false; qIn.blur(); places.classList.remove('open');
+  setTimeout(() => { if (!placesOpen) places.hidden = true; }, 380);
+  if (!fromPop && history.state && history.state.ciel === 'places') { try { history.back(); } catch (e) { } }
+}
+$('pClose').addEventListener('click', () => closePlaces(false));
+$('city').addEventListener('click', e => { e.stopPropagation(); openPlaces(); });
+$('pEdit').addEventListener('click', () => { editing = !editing; renderPlaces(); });
+async function enableGps(btn) {
+  if (btn) btn.querySelector('b').textContent = STR.locating;
+  try {
+    const c = await locate();
+    GPS = { id: 'gps', src: 'gps', lat: c.latitude, lon: c.longitude, name: await reverseName(c.latitude, c.longitude) };
+    savePlaces(); closePlaces(false); goTo(GPS, 0);
+  } catch (e) { toast(STR.locErr); if (btn) btn.querySelector('b').textContent = STR.useLoc; }
+}
+plist.addEventListener('click', e => {
+  if (e.target.closest('#pLocate')) { enableGps(e.target.closest('#pLocate')); return; }
+  const card = e.target.closest('.pl[data-id]'); if (!card || card.dataset.drag) return;
+  const id = card.dataset.id, p = id === 'gps' ? GPS : FAVS.find(f => f.id === id);
+  if (!p) return;
+  if (editing) {
+    if (e.target.closest('.rm')) {
+      card.classList.add('gone');
+      setTimeout(() => { toggleFav(p); renderPlaces(); }, 260);
+    }
+    return;
+  }
+  closePlaces(false); goTo(p, 0);
+});
+plist.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('pl')) { e.preventDefault(); e.target.click(); } });
+// reorder: drag a card by its grip; the others make room as it passes
+let RO = null;
+plist.addEventListener('pointerdown', e => {
+  const g = e.target.closest('.grip'); if (!g || !editing) return;
+  const card = g.closest('.pl'), cards = [...plist.querySelectorAll('.pl[data-id]:not(.gps)')];
+  const i = cards.indexOf(card); if (i < 0) return;
+  e.preventDefault();
+  const step = cards.length > 1 ? cards[1].offsetTop - cards[0].offsetTop : card.offsetHeight + 10;
+  RO = { card, cards, i, to: i, y0: e.clientY, step, id: e.pointerId };
+  card.classList.add('lift'); card.style.transition = 'none'; card.dataset.drag = '1';
+  try { g.setPointerCapture(e.pointerId); } catch (err) { }
+});
+plist.addEventListener('pointermove', e => {
+  if (!RO || e.pointerId !== RO.id) return;
+  const dy = e.clientY - RO.y0;
+  RO.card.style.transform = 'translateY(' + dy + 'px) scale(1.02)';
+  RO.to = clamp(Math.round(RO.i + dy / RO.step), 0, RO.cards.length - 1);
+  RO.cards.forEach((c, k) => {
+    if (c === RO.card) return;
+    const sh = (k > RO.i && k <= RO.to) ? -RO.step : (k < RO.i && k >= RO.to) ? RO.step : 0;
+    c.style.transform = sh ? 'translateY(' + sh + 'px)' : '';
+  });
+});
+const roEnd = e => {
+  if (!RO || e.pointerId !== RO.id) return;
+  const { i, to } = RO; RO = null;
+  if (to !== i) { const [m] = FAVS.splice(i, 1); FAVS.splice(to, 0, m); savePlaces(); renderDock(); if (navigator.vibrate) navigator.vibrate(5); }
+  renderPlaces();
+};
+plist.addEventListener('pointerup', roEnd);
+plist.addEventListener('pointercancel', roEnd);
+// search
+function renderResults() {
+  if (!lastResults.length) { results.innerHTML = '<div class="empty">' + esc(STR.noRes) + '</div>'; return; }
+  results.innerHTML = lastResults.map((p, i) => '<div class="rs" data-i="' + i + '"><button class="rn"><b>' + esc(p.name) + '</b><small>' + esc([p.region, p.country].filter(Boolean).join(', ')) + '</small></button>' +
+    '<button class="st' + (isFav(p) ? ' on' : '') + '" aria-label="' + esc(isFav(p) ? STR.unfav : STR.fav) + '" aria-pressed="' + isFav(p) + '"><svg viewBox="0 0 24 24"><use href="#i-' + (isFav(p) ? 'starF' : 'star') + '"/></svg></button></div>').join('');
+}
+results.addEventListener('click', e => {
+  const row = e.target.closest('.rs'); if (!row) return;
+  const p = lastResults[+row.dataset.i]; if (!p) return;
+  if (e.target.closest('.st')) { toggleFav(p); renderResults(); return; }
+  closePlaces(false); goTo(FAVS.find(f => f.id === p.id) || p, 0);
+});
+function setQuery(q) {
+  const on = q.trim().length >= 2;
+  $('qClear').hidden = !q; results.hidden = !on; plist.hidden = on;
+}
+$('qClear').addEventListener('click', () => { qIn.value = ''; setQuery(''); qIn.focus(); });
 qIn.addEventListener('input', () => {
   clearTimeout(searchTimer);
   const q = qIn.value.trim();
-  if (q.length < 2) { results.innerHTML = ''; return; }
+  setQuery(qIn.value);
+  if (q.length < 2) return;
   searchTimer = setTimeout(async () => {
     const seq = ++searchSeq;
     try {
-      const r = await fetch('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(q) + '&count=8&language=' + LANG + '&format=json');
+      const r = await fetch('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(q) + '&count=10&language=' + LANG + '&format=json');
       const j = await r.json();
       if (seq !== searchSeq) return;
-      const list = j.results || [];
-      results.innerHTML = list.length ? '' : '<div class="empty">' + STR.noRes + '</div>';
-      for (const p of list) {
-        const b = document.createElement('button');
-        b.append(p.name);
-        const sm = document.createElement('small'); sm.textContent = [p.admin1, p.country].filter(Boolean).join(', ');
-        b.append(sm);
-        b.addEventListener('click', () => { closeSheet(); LOC = { name: p.name, lat: p.latitude, lon: p.longitude, src: 'manual' }; $('cityName').textContent = p.name; refresh(); });
-        results.append(b);
-      }
+      lastResults = (j.results || []).map(p => ({ id: pid(p.latitude, p.longitude), name: p.name, region: p.admin1 || '', country: p.country || '', lat: p.latitude, lon: p.longitude }));
+      renderResults();
     } catch (e) { if (seq === searchSeq) results.innerHTML = '<div class="empty">' + STR.offline + '</div>'; }
   }, 220);
 });
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') { if (placesOpen) closePlaces(false); else if (EX.open) closeDetail(false); menu.classList.remove('open'); }
+  if (!placesOpen && !EX.active && document.activeElement === document.body) {
+    if (e.key === 'ArrowRight') goTo(neighbour(1), 1); else if (e.key === 'ArrowLeft') goTo(neighbour(-1), -1);
+  }
+});
+// The places as they were saved (and the single place of earlier versions, carried over once)
+function loadPlaces() {
+  FAVS = (store.get('ciel:places') || []).filter(p => p && p.id && isFinite(p.lat) && isFinite(p.lon));
+  GPS = store.get('ciel:gps');
+  const old = store.get('ciel:v3');
+  if (old && old.loc && old.data) {
+    const l = old.loc, entry = { data: old.data, aq: old.aq, t: old.t };
+    if (l.src === 'gps') { GPS = GPS || { id: 'gps', src: 'gps', lat: l.lat, lon: l.lon, name: l.name }; if (!wxGet('gps')) wxSet('gps', entry); }
+    else { const f = { id: pid(l.lat, l.lon), name: l.name, region: '', lat: l.lat, lon: l.lon }; if (!isFav(f)) FAVS.push(f); if (!wxGet(f.id)) wxSet(f.id, entry); }
+    try { localStorage.removeItem('ciel:v3'); } catch (e) { }
+    store.set('ciel:places', FAVS); store.set('ciel:gps', GPS);
+  }
+  const act = store.get('ciel:active');
+  if (act === 'gps' && GPS) CUR = GPS;
+  else if (act && act.id) { CUR = FAVS.find(f => f.id === act.id) || act; if (!isFav(CUR)) PREVIEW = CUR; }
+  if (!CUR) CUR = GPS || FAVS[0] || null;
+}
 
 /* =============================================================================
    PWA — manifest + icons generated in-page; sw.js for the offline shell
@@ -1371,19 +1793,24 @@ function boot() {
     else { markInteraction(); start(); if (Date.now() - FETCHED > 10 * 60000) refresh(); }
   });
   enableTilt();
-  const cached = store.get('ciel:v3');
-  if (cached && cached.data && cached.loc) { AQ = cached.aq; applyData(cached.loc, cached.data, cached.t, true); }
-  else { renderHero(); setStatus(''); }
+  loadPlaces();
+  const cached = CUR && wxGet(CUR.id);
+  if (cached && cached.data) { AQ = cached.aq || null; applyData(CUR, cached.data, cached.t, true); }
+  else { document.body.classList.add('nodata'); renderHero(); setStatus(''); measureWidgets(); }
+  renderDock();
   start();
-  refresh();
+  if (CUR) refresh();
+  else refresh(true).then(() => { if (GPS && !CUR) { CUR = GPS; const c = wxGet('gps'); if (c) { AQ = c.aq; applyData(GPS, c.data, c.t, true); } renderDock(); savePlaces(); } })
+    .catch(() => { setStatus('locErr'); openPlaces(true); });
   setInterval(() => {
     if (document.hidden) return;
-    if (DATA && !scrubbing && !EX.active) { const keep = hscroll.scrollLeft; renderAll(); hscroll.scrollLeft = keep; updateTargets(); setStatus(); }
+    if (DATA && !scrubbing && !EX.active && PG.mode === 0) { const keep = hscroll.scrollLeft; renderAll(); hscroll.scrollLeft = keep; updateTargets(); setStatus(); }
+    if (placesOpen && !editing && !RO) renderPlaces();
     if (Date.now() - FETCHED > CONFIG.refreshMinutes * 60000) refresh();
   }, 60000);
   installManifest();
   registerSW();
-  window.ciel = { CONFIG, P, T, S, SC, scrubTo: k => hscroll.scrollTo({ left: k * colW }), open: key => openDetail(WG.find(w => w.key === key)), close: () => closeDetail(false), refresh, pause: stop, resume: start, scrollTo: y => { SC.y = y; SC.mode = 0; }, get frames() { return frameNo; }, get morph() { return MF.p; }, get ex() { return { open: EX.open, active: EX.active, drag: EX.drag, prog: EX.prog, q: +EX.q.toFixed(3), dim: UI_DIM, s: Array.from(EX.s).map(v => +v.toFixed(1)), d: Array.from(EX.d).map(v => +v.toFixed(1)) }; },
+  window.ciel = { CONFIG, P, T, S, SC, PG, GEO, get places() { return pagesList(); }, get current() { return CUR; }, goTo: (i, dir) => goTo(pagesList()[i], dir), next: () => goTo(neighbour(1), 1), prev: () => goTo(neighbour(-1), -1), openPlaces, closePlaces, scrubTo: k => hscroll.scrollTo({ left: k * colW }), open: key => openDetail(WG.find(w => w.key === key)), close: () => closeDetail(false), refresh, pause: stop, resume: start, scrollTo: y => { SC.y = y; SC.mode = 0; }, get frames() { return frameNo; }, get morph() { return MF.p; }, get ex() { return { open: EX.open, active: EX.active, drag: EX.drag, prog: EX.prog, q: +EX.q.toFixed(3), dim: UI_DIM, s: Array.from(EX.s).map(v => +v.toFixed(1)), d: Array.from(EX.d).map(v => +v.toFixed(1)) }; },
     step: dt => { uiUpdate(dt); drawFrame(dt); }, get renderer() { return gpu ? 'webgpu' : gl ? 'webgl2' : 'none'; },   // deterministic stepping for frame-by-frame tests
     // self-check of the celestial frame: the sun's RA/dec recovered from the local→equatorial matrix vs. the ephemeris
     sky: () => { const e = [0, 1, 2].map(i => EQM[i] * SUND[0] + EQM[3 + i] * SUND[1] + EQM[6 + i] * SUND[2]); return { ra: Math.atan2(e[1], e[0]), dec: Math.asin(e[2]), sra: A.sra, sdec: A.sdec }; } };

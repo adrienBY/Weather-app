@@ -23,12 +23,14 @@
 <div id="viewport">
   <main id="content">
     <section id="hero" aria-live="polite">
-      <button id="city" class="press"><svg class="pin" viewBox="0 0 24 24"><use href="#i-loc"/></svg><span id="cityName">…</span></button>
+      <button id="city" class="press"><svg class="pin" viewBox="0 0 24 24"><use href="#i-loc"/></svg><span id="cityName">…</span><svg class="chev" viewBox="0 0 24 24"><use href="#i-chev"/></svg></button>
+      <div id="local"></div>
       <button id="temp" class="press" aria-label="Toggle °C / °F"><span id="tempN">--</span><span id="deg">°</span></button>
       <div id="line"><span id="cond"></span><span id="hl"></span></div>
+      <p id="outlook"></p>
       <div class="pills">
         <button id="when" class="pill solid press" hidden><svg viewBox="0 0 24 24"><use href="#i-back"/></svg><span id="whenT"></span></button>
-        <button id="aqi" class="w pill press" data-w="aqi" hidden><svg viewBox="0 0 24 24"><use href="#i-leaf"/></svg><span id="aqiT"></span></button>
+        <button id="aqi" class="w pill press" data-w="aqi" hidden><span class="aqd"></span><span id="aqiT"></span></button>
         <div id="net" class="pill" hidden><span class="dot"></span><span id="netT"></span></div>
       </div>
     </section>
@@ -46,20 +48,28 @@
     <div id="tiles">
       <section class="w tile" data-w="uv" id="tUV"></section>
       <section class="w tile" data-w="wind" id="tWind"></section>
-      <section class="w tile" data-w="sun" id="tSun"></section>
-      <section class="w tile" data-w="feels" id="tFeels"></section>
+      <section class="w tile wide" data-w="sun" id="tSun"></section>
       <section class="w tile" data-w="hum" id="tHum"></section>
       <section class="w tile" data-w="pres" id="tPres"></section>
+      <section class="w tile wide" data-w="feels" id="tFeels"></section>
     </div>
     <footer id="foot"></footer>
   </main>
 </div>
+<div id="ptr" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#i-refresh"/></svg></div>
 
 <div id="bar">
   <div id="mini"></div>
-  <button id="addBtn" class="ib press" aria-label="Search a city"><svg viewBox="0 0 24 24"><use href="#i-plus"/></svg></button>
   <button id="menuBtn" class="ib press" aria-label="Menu"><svg viewBox="0 0 24 24"><use href="#i-more"/></svg></button>
 </div>
+
+<!-- the dock: places list, one dot per place, favourite toggle. Its glass is a slot in final.frag -->
+<nav id="dock" class="gl">
+  <button id="listBtn" class="ib press" aria-label="Places"><svg viewBox="0 0 24 24"><use href="#i-list"/></svg></button>
+  <div id="dots" role="tablist"></div>
+  <button id="favBtn" class="ib press" aria-label="Add to favorites"><svg viewBox="0 0 24 24"><use href="#i-star"/></svg></button>
+</nav>
+<div id="toast" role="status" aria-live="polite"></div>
 
 <!-- expanded widget: laid out once at full size, zoomed from the tapped widget.
      #dp clips (scaled to the moving rectangle), #dpi counter-scales the content to a uniform zoom -->
@@ -76,17 +86,23 @@
 
 <div id="menu" role="menu">
   <div class="seg"><span id="uLbl"></span><span><i data-u="C">°C</i><i data-u="F">°F</i></span></div>
+  <div class="seg"><span id="wLbl"></span><span><i data-wu="kmh">km/h</i><i data-wu="mph">mph</i><i data-wu="ms">m/s</i></span></div>
   <button id="mRefresh"><span id="mRefreshL"></span><svg viewBox="0 0 24 24"><use href="#i-refresh"/></svg></button>
   <button id="mDebug"><span id="mDebugL"></span><svg viewBox="0 0 24 24"><use href="#i-stats"/></svg></button>
   <hr><small id="mStatus"></small>
 </div>
 
-<div id="sheet" hidden>
-  <div class="sc" role="dialog" aria-modal="true">
-    <div class="srow"><input id="q" type="search" autocomplete="off" enterkeyhint="search">
-      <button id="close" class="press" aria-label="Close"><svg viewBox="0 0 24 24"><use href="#i-x"/></svg></button></div>
-    <button id="gps" class="press"><svg viewBox="0 0 24 24"><use href="#i-target"/></svg><span id="gpsLbl"></span></button>
-    <div id="results"></div>
+<!-- places: favourites (with live conditions), search, reorder / remove -->
+<div id="places" hidden>
+  <div class="pc" role="dialog" aria-modal="true" aria-labelledby="pTitle">
+    <header class="ph">
+      <h1 id="pTitle"></h1>
+      <button id="pEdit" class="tb press"></button>
+      <button id="pClose" class="tb press" aria-label="Close"><svg viewBox="0 0 24 24"><use href="#i-x"/></svg></button>
+    </header>
+    <label class="qrow"><svg viewBox="0 0 24 24"><use href="#i-search"/></svg><input id="q" type="search" autocomplete="off" enterkeyhint="search"><button id="qClear" class="press" hidden aria-label="Clear"><svg viewBox="0 0 24 24"><use href="#i-x"/></svg></button></label>
+    <div id="plist"></div>
+    <div id="results" hidden></div>
   </div>
 </div>
 <div id="dbg" hidden></div>
@@ -125,6 +141,13 @@
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4.5h-4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-stats" viewBox="0 0 24 24"><path d="M5 19V10M11 19V5M17 19v-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="4.6" cy="6.5" r="1.3" fill="currentColor"/><circle cx="4.6" cy="12" r="1.3" fill="currentColor"/><circle cx="4.6" cy="17.5" r="1.3" fill="currentColor"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-starF" viewBox="0 0 24 24"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M15 15l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><path d="M5 9h14M5 15h14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#ff5a5f"/><path d="M8 12h8" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></symbol>
     <symbol id="i-target" viewBox="0 0 24 24"><path d="M12 2v3M12 19v3M2 12h3M19 12h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
   </g>
 </svg>

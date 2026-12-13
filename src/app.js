@@ -232,6 +232,7 @@ function springTo(x, v, target, response, zeta, dt, out, i) {
    Weather data
    ============================================================================= */
 let LOC = null, DATA = null, FETCHED = 0, TZOFF = 0, hemi = 1, AQ = null;
+const GEO = { lat: 0, lon: 0, on: false };   // the observer, eased toward LOC (see update)
 let fmtHour = null, fmtDay = null, fmtDate = null, fmtDM = null, fmtClock = null, fmtLong = null;
 const blank = () => ({ t: 0, temp: 0, app: 0, low: 0, mid: 0, high: 0, cover: 0, rain: 0, snow: 0, precip: 0, pp: 0, code: 0,
   wu: 0, wv: 0, wspd: 0, wdir: 0, gust: 0, uv: 0, isDay: 1, hum: 0, dew: 0, pres: 0 });
@@ -316,7 +317,7 @@ const RIP = new Float32Array(24), SPL = new Float32Array(16), WTS = new Float32A
 const EQM = new Float32Array(9), EQ_M = new Float32Array(3), EQ_W = new Float32Array(3), EQ_P = new Float32Array(3);
 const CAMF = new Float32Array(3), CAMU = new Float32Array(3), CAMR = new Float32Array(3), CTAN = new Float32Array(2);
 const SUND = new Float32Array(3), MOOND = new Float32Array(3), MOONR = new Float32Array(3), MOONU = new Float32Array(3);
-const FLD = new Float32Array(4), RECT = new Float32Array(40), RECTP = new Float32Array(40), PRESS = new Float32Array(4);
+const FLD = new Float32Array(4), RECT = new Float32Array(48), RECTP = new Float32Array(48), PRESS = new Float32Array(4);
 const JIT = [0, 0, 1, 1, 1, 0, 0, 1];
 let splatN = 0, ripHead = 0, frameNo = 0;
 
@@ -662,7 +663,17 @@ function update(dt) {
   for (let i = 0; i < I_SCRUB; i++) spring(i, w, dt);
   spring(I_SCRUB, scrubbing ? 14 : 5, dt);
 
-  const lat = LOC ? LOC.lat : CONFIG.defaultLocation.lat, lon = LOC ? LOC.lon : CONFIG.defaultLocation.lon;
+  // switching places, the sky travels there: the observer's position eases across the globe (the
+  // shortest way round in longitude), so the sun, the moon and the stars sweep to where they stand there
+  const tLat = LOC ? LOC.lat : CONFIG.defaultLocation.lat, tLon = LOC ? LOC.lon : CONFIG.defaultLocation.lon;
+  if (!GEO.on || calm) { GEO.lat = tLat; GEO.lon = tLon; GEO.on = true; }
+  else {
+    const gk = 1 - Math.exp(-dt * 3.2), dLon = ((tLon - GEO.lon + 540) % 360) - 180;
+    GEO.lat += (tLat - GEO.lat) * gk; GEO.lon += dLon * gk;
+    if (GEO.lon > 180) GEO.lon -= 360; else if (GEO.lon < -180) GEO.lon += 360;
+    if (Math.abs(tLat - GEO.lat) < 1e-4 && Math.abs(dLon) < 1e-4) { GEO.lat = tLat; GEO.lon = tLon; }
+  }
+  const lat = GEO.lat, lon = GEO.lon;
   const south = lat < 0, aspect = cssW / cssH;
   astro(Date.now() + P[I_SCRUB] * 3600000, lat, lon);
   dirAzAlt(A.sunAz, A.sunAlt, south, SUND); dirAzAlt(A.moonAz, A.moonAlt, south, MOOND);

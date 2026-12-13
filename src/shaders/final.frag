@@ -18,7 +18,7 @@
      • materialise  blur and opacity arrive together (slot opacity m)
    ═══════════════════════════════════════════════════════════════════════════ */
 precision mediump float;
-#define N 10
+#define N 12
 uniform sampler2D uSky;
 uniform sampler2D uBlur;        // ¼ res, heavy blur (half-float when available)
 uniform highp vec2  uRes;
@@ -27,7 +27,7 @@ uniform vec4  uRectP[N];        // radius px, materialise 0..1, thickness 0..1, 
 uniform highp vec4  uPress;     // xy px, amount, slot
 uniform vec2  uLight;           // highlight direction (screen, unit)
 uniform highp float uTime;
-uniform float uDim;             // background dim while a sheet is open (slot N-1)
+uniform float uDim;             // background dim while a sheet is open (slot N-1; slot 9 is the dock)
 uniform float uBgBlur;          // how far the page has scrolled over the sky (0..1)
 out vec4 o;
 
