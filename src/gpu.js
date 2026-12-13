@@ -93,7 +93,7 @@ async function initGPU() {
   g.drops = dev.createBuffer({ size: DROP.byteLength, usage: BU.VERTEX | BU.COPY_DST });
   const ub = n => ({ f: new Float32Array(n), b: dev.createBuffer({ size: n * 4, usage: BU.UNIFORM | BU.COPY_DST }) });
   g.u.field = ub(20); g.u.trans = ub(4); g.u.skyS = ub(4); g.u.skyM = ub(4); g.u.clouds = ub(52); g.u.resolve = ub(8);
-  g.u.drop = ub(4); g.u.sky = ub(128); g.u.down = [0, 1, 2, 3, 4].map(() => ub(4)); g.u.up = [0, 1, 2].map(() => ub(4)); g.u.final = ub(92);
+  g.u.drop = ub(4); g.u.sky = ub(128); g.u.down = [0, 1, 2, 3, 4].map(() => ub(4)); g.u.up = [0, 1, 2].map(() => ub(4)); g.u.final = ub(108);
 
   // any error while drawing (a driver that compiles but misbehaves): drop WebGPU, carry on in WebGL2
   dev.addEventListener('uncapturederror', e => {
@@ -300,7 +300,7 @@ function gpuRender(dt) {
   }
   // 7. widget material → screen
   const f = g.u.final.f;
-  v4(f, 0, cw, ch, skyClock, UI_DIM); f.set(PRESS, 4); v4(f, 8, LIGHT_X, LIGHT_Y, bgBlur()); f.set(RECT, 12); f.set(RECTP, 52);
+  v4(f, 0, cw, ch, skyClock, UI_DIM); f.set(PRESS, 4); v4(f, 8, LIGHT_X, LIGHT_Y, bgBlur()); f.set(RECT, 12); f.set(RECTP, 60);
   gpass(enc, g.ctx.getCurrentTexture().createView(), P_.final, gbg('final', P_.final, [gub(g.u.final), R.sky.v, R.bup[2].v, g.sClamp]), [0, 0, 0, 1]);
   g.dev.queue.submit([enc.finish()]);
 }

@@ -2,7 +2,7 @@
 // Browsers only run service workers from a same-origin .js file, so this is
 // the one piece that can't live inside index.html. Weather API calls are not
 // touched: the page keeps its own last-known forecast in localStorage.
-const CACHE = 'ciel-shell-v3';
+const CACHE = 'ciel-shell-v4';
 const SHELL = ['./', './index.html'];
 
 self.addEventListener('install', e => {
